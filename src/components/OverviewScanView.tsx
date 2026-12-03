@@ -1,6 +1,13 @@
-import React, { useEffect, useState } from 'react';
-import { AlertTriangle, CheckCircle2, FolderX, Mail, ScanSearch, Server, ShieldAlert } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { AlertTriangle, CheckCircle2, FolderX, Mail, RotateCcw, ScanSearch, Server, ShieldAlert } from 'lucide-react';
+import { ConfigureAlertsSection } from './ConfigureAlertsSection';
 import { SystemHealthPanel } from './SystemHealthPanel';
+import { DEFAULT_EXCLUSION_PATTERNS, parseExclusionPatterns } from '../scanner/glob';
+import {
+  createHealthPoller,
+  HEALTH_AUTO_REFRESH_INTERVAL_MS,
+  shouldPollHealthStatus,
+} from '../scanner/healthPolling';
 import type {
   AlertNotificationConfig,
   BaselineMeta,
@@ -15,6 +22,8 @@ interface OverviewScanViewProps {
   capabilities: HostCapabilities | null;
   systemHealth: SystemHealthReport | null;
   refreshingHealth: boolean;
+  autoRefreshHealth: boolean;
+  onToggleAutoRefreshHealth: (enabled: boolean) => void;
   onRefreshHealth: () => void;
   profile: EnvironmentProfile;
   onChangeProfile: (profile: EnvironmentProfile) => void;
@@ -24,6 +33,8 @@ interface OverviewScanViewProps {
   onToggleClamAv: (checked: boolean) => void;
   notificationConfig: AlertNotificationConfig;
   onSaveNotificationConfig: (config: AlertNotificationConfig) => Promise<{ ok: boolean; error?: string }>;
+  exclusionPatterns: string[];
+  onSaveExclusionPatterns: (patterns: string | string[]) => Promise<{ ok: boolean; patterns?: string[]; error?: string }>;
   scanJob: ScanJobSummary | null;
   scanning: boolean;
   findings: ScanFinding[];
@@ -37,6 +48,8 @@ export const OverviewScanView: React.FC<OverviewScanViewProps> = ({
   capabilities,
   systemHealth,
   refreshingHealth,
+  autoRefreshHealth,
+  onToggleAutoRefreshHealth,
   onRefreshHealth,
   profile,
   onChangeProfile,
@@ -46,6 +59,8 @@ export const OverviewScanView: React.FC<OverviewScanViewProps> = ({
   onToggleClamAv,
   notificationConfig,
   onSaveNotificationConfig,
+  exclusionPatterns,
+  onSaveExclusionPatterns,
   scanJob,
   scanning,
   findings,
@@ -54,31 +69,101 @@ export const OverviewScanView: React.FC<OverviewScanViewProps> = ({
   defaultScanRoot,
   onNavigateFindings,
 }) => {
-  const [notifEnabled, setNotifEnabled] = useState(notificationConfig.enabled);
-  const [notifRecipient, setNotifRecipient] = useState(notificationConfig.recipient);
-  const [notifDriver, setNotifDriver] = useState<'mail' | 'smtp'>(notificationConfig.driver);
-  const [notifSaving, setNotifSaving] = useState(false);
-  const [notifFeedback, setNotifFeedback] = useState<string | null>(null);
   const [showReportPreview, setShowReportPreview] = useState(false);
 
-  useEffect(() => {
-    setNotifEnabled(notificationConfig.enabled);
-    setNotifRecipient(notificationConfig.recipient);
-    setNotifDriver(notificationConfig.driver);
-  }, [notificationConfig]);
+  const [exclusionsText, setExclusionsText] = useState(exclusionPatterns.join('\n'));
+  const [exclusionsSaving, setExclusionsSaving] = useState(false);
+  const [exclusionsFeedback, setExclusionsFeedback] = useState<{ ok: boolean; message: string } | null>(null);
 
-  const handleSaveNotifications = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setNotifSaving(true);
-    setNotifFeedback(null);
-    const res = await onSaveNotificationConfig({
-      ...notificationConfig,
-      enabled: notifEnabled,
-      recipient: notifRecipient,
-      driver: notifDriver,
+  useEffect(() => {
+    setExclusionsText(exclusionPatterns.join('\n'));
+  }, [exclusionPatterns]);
+
+  useEffect(() => {
+    if (!autoRefreshHealth) {
+      return;
+    }
+
+    const isPageVisible = () =>
+      typeof document === 'undefined' ||
+      shouldPollHealthStatus({
+        autoRefreshEnabled: autoRefreshHealth,
+        isOverviewActive: true,
+        visibilityState: document.visibilityState,
+      });
+
+    const poller = createHealthPoller({
+      intervalMs: HEALTH_AUTO_REFRESH_INTERVAL_MS,
+      onPoll: onRefreshHealth,
+      isActive: isPageVisible,
+      setIntervalFn: (fn, ms) => window.setInterval(fn, ms),
+      clearIntervalFn: (id) => window.clearInterval(id as number),
     });
-    setNotifSaving(false);
-    setNotifFeedback(res.ok ? 'Notification settings saved.' : (res.error || 'Failed to save settings.'));
+
+    const handleVisibilityChange = () => {
+      if (isPageVisible()) {
+        poller.start();
+      } else {
+        poller.stop();
+      }
+    };
+
+    poller.start();
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      poller.stop();
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [autoRefreshHealth, onRefreshHealth]);
+
+  const parsedExclusions = useMemo(
+    () => parseExclusionPatterns(exclusionsText),
+    [exclusionsText],
+  );
+
+  const handleSaveExclusions = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (parsedExclusions.error) {
+      setExclusionsFeedback({ ok: false, message: parsedExclusions.error });
+      return;
+    }
+    setExclusionsSaving(true);
+    setExclusionsFeedback(null);
+    const res = await onSaveExclusionPatterns(parsedExclusions.patterns);
+    setExclusionsSaving(false);
+    if (res.ok) {
+      setExclusionsFeedback({
+        ok: true,
+        message: `Saved ${parsedExclusions.patterns.length} exclusion pattern(s) for future scans.`,
+      });
+    } else {
+      setExclusionsFeedback({
+        ok: false,
+        message: res.error || 'Failed to save exclusion patterns.',
+      });
+    }
+  };
+
+  const handleAddPresetPattern = (preset: string) => {
+    const current = parsedExclusions.error ? [] : parsedExclusions.patterns;
+    if (current.includes(preset)) return;
+    const next = [...current, preset];
+    setExclusionsText(next.join('\n'));
+    setExclusionsFeedback(null);
+  };
+
+  const handleResetDefaultExclusions = async () => {
+    setExclusionsText(DEFAULT_EXCLUSION_PATTERNS.join('\n'));
+    setExclusionsSaving(true);
+    setExclusionsFeedback(null);
+    const res = await onSaveExclusionPatterns(DEFAULT_EXCLUSION_PATTERNS);
+    setExclusionsSaving(false);
+    setExclusionsFeedback(
+      res.ok
+        ? { ok: true, message: 'Restored default exclusion glob patterns.' }
+        : { ok: false, message: res.error || 'Failed to restore default exclusions.' },
+    );
   };
   const criticalOrHigh = findings.filter(
     (f) => f.severity === 'critical' || f.severity === 'high',
@@ -201,6 +286,8 @@ export const OverviewScanView: React.FC<OverviewScanViewProps> = ({
       <SystemHealthPanel
         health={systemHealth}
         refreshing={refreshingHealth}
+        autoRefresh={autoRefreshHealth}
+        onToggleAutoRefresh={onToggleAutoRefreshHealth}
         onRefresh={onRefreshHealth}
       />
 
@@ -341,75 +428,6 @@ export const OverviewScanView: React.FC<OverviewScanViewProps> = ({
             </pre>
           )}
         </div>
-
-        {/* Critical Alert Email Notification Settings */}
-        <form onSubmit={handleSaveNotifications} className="mt-5 pt-5 border-t border-slate-200 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-            <label className="flex items-start gap-3 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={notifEnabled}
-                onChange={(e) => setNotifEnabled(e.target.checked)}
-                className="mt-0.5 h-4 w-4 rounded border-slate-300 text-slate-900 focus:ring-slate-900"
-              />
-              <div>
-                <span className="block text-sm font-medium text-slate-900">
-                  Send Email Report on Critical Security Alerts
-                </span>
-                <span className="block text-xs text-slate-500">
-                  Mirrors config.php (email_notifications_enabled). Dispatches a summary report when Critical severity findings trigger.
-                </span>
-              </div>
-            </label>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
-            <div className="sm:col-span-6">
-              <label htmlFor="alert-email-to" className="block text-xs font-medium text-slate-700 mb-1">
-                Alert Recipient Email
-              </label>
-              <input
-                id="alert-email-to"
-                type="email"
-                value={notifRecipient}
-                onChange={(e) => setNotifRecipient(e.target.value)}
-                placeholder="security@example.com"
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
-              />
-            </div>
-
-            <div className="sm:col-span-3">
-              <label htmlFor="alert-mail-driver" className="block text-xs font-medium text-slate-700 mb-1">
-                PHP Mailer Transport
-              </label>
-              <select
-                id="alert-mail-driver"
-                value={notifDriver}
-                onChange={(e) => setNotifDriver(e.target.value === 'smtp' ? 'smtp' : 'mail')}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
-              >
-                <option value="mail">Native PHP mail()</option>
-                <option value="smtp">Direct SMTP (TLS)</option>
-              </select>
-            </div>
-
-            <div className="sm:col-span-3">
-              <button
-                type="submit"
-                disabled={notifSaving}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-60 transition-colors cursor-pointer whitespace-nowrap"
-              >
-                {notifSaving ? 'Saving...' : 'Save Alert Config'}
-              </button>
-            </div>
-          </div>
-
-          {notifFeedback && (
-            <p className="text-xs text-slate-600" role="status">
-              {notifFeedback}
-            </p>
-          )}
-        </form>
       </section>
 
       {/* 4-Column KPI Summary Strip */}
@@ -471,6 +489,107 @@ export const OverviewScanView: React.FC<OverviewScanViewProps> = ({
             0777 modes, .env, .git, backups
           </div>
         </div>
+      </section>
+
+      {/* Scanner Settings Area: Configure Alerts & Exclusion Glob Rules */}
+      <section
+        id="settings"
+        aria-labelledby="settings-heading"
+        className="bg-white border border-slate-200 rounded-xl p-6 space-y-6"
+      >
+        <div className="pb-4 border-b border-slate-200">
+          <h2 id="settings-heading" className="text-lg font-display font-bold text-slate-900">
+            Scanner Settings
+          </h2>
+          <p className="mt-1 text-xs text-slate-500">
+            Configure automated scan completion alerts and filesystem exclusion patterns applied to future scans.
+          </p>
+        </div>
+
+        <ConfigureAlertsSection
+          notificationConfig={notificationConfig}
+          onSaveNotificationConfig={onSaveNotificationConfig}
+        />
+
+        {/* Custom Scan Exclusion Glob Patterns */}
+        <form onSubmit={handleSaveExclusions} className="pt-6 border-t border-slate-200 space-y-3.5">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+            <div>
+              <label htmlFor="exclusion-globs-input" className="block text-sm font-medium text-slate-900">
+                Scan Exclusion Patterns (Glob Rules)
+              </label>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Enter one glob pattern per line (or comma-separated) to skip directories or file types in future scans and baselines. The scanner directory remains always excluded.
+              </p>
+            </div>
+            <span className="font-mono tabular-nums text-xs text-slate-600 whitespace-nowrap shrink-0">
+              {parsedExclusions.error ? 'Invalid syntax' : `${parsedExclusions.patterns.length} rule(s)`}
+            </span>
+          </div>
+
+          <textarea
+            id="exclusion-globs-input"
+            rows={4}
+            value={exclusionsText}
+            onChange={(e) => {
+              setExclusionsText(e.target.value);
+              setExclusionsFeedback(null);
+            }}
+            placeholder={'node_modules/*\ncache/*.tmp\n*.log'}
+            spellCheck={false}
+            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs leading-relaxed text-slate-900 focus:border-slate-900 focus:outline-none"
+          />
+
+          <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-xs text-slate-500 mr-1">Add preset:</span>
+              {['node_modules/*', 'cache/*.tmp', 'vendor/*', '*.log', '*.bak'].map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => handleAddPresetPattern(preset)}
+                  className="rounded-md border border-slate-300 bg-white px-2 py-1 font-mono text-xs text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  + {preset}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleResetDefaultExclusions}
+                disabled={exclusionsSaving || scanning}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Reset Defaults</span>
+              </button>
+              <button
+                type="submit"
+                disabled={exclusionsSaving || scanning || Boolean(parsedExclusions.error)}
+                className="rounded-lg border border-slate-900 bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                {exclusionsSaving ? 'Saving...' : 'Save Exclusions'}
+              </button>
+            </div>
+          </div>
+
+          {parsedExclusions.error && (
+            <p className="text-xs text-red-700" role="alert">
+              {parsedExclusions.error}
+            </p>
+          )}
+
+          {!parsedExclusions.error && exclusionsFeedback && (
+            <p
+              className={`text-xs ${exclusionsFeedback.ok ? 'text-slate-600' : 'text-red-700'}`}
+              role={exclusionsFeedback.ok ? 'status' : 'alert'}
+            >
+              {exclusionsFeedback.message}
+            </p>
+          )}
+        </form>
       </section>
     </div>
   );

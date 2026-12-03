@@ -14,6 +14,8 @@ import type { HealthStatus, SystemHealthReport } from '../scanner/types';
 interface SystemHealthPanelProps {
   health: SystemHealthReport | null;
   refreshing: boolean;
+  autoRefresh: boolean;
+  onToggleAutoRefresh: (enabled: boolean) => void;
   onRefresh: () => void;
 }
 
@@ -58,6 +60,8 @@ function getStatusMeta(status: HealthStatus): {
 export const SystemHealthPanel: React.FC<SystemHealthPanelProps> = ({
   health,
   refreshing,
+  autoRefresh,
+  onToggleAutoRefresh,
   onRefresh,
 }) => {
   const diskStatus = getStatusMeta(health?.disk.status ?? 'unavailable');
@@ -99,18 +103,52 @@ export const SystemHealthPanel: React.FC<SystemHealthPanelProps> = ({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={onRefresh}
-          disabled={refreshing}
-          className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-60 transition-colors self-start sm:self-auto whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          <RefreshCw
-            className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`}
-            aria-hidden="true"
-          />
-          <span>{refreshing ? 'Refreshing...' : 'Refresh Metrics'}</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-3 self-start sm:self-auto">
+          <div className="flex items-center gap-2">
+            <button
+              id="health-auto-refresh-toggle"
+              type="button"
+              role="switch"
+              aria-checked={autoRefresh}
+              aria-label="Auto-refresh"
+              onClick={() => onToggleAutoRefresh(!autoRefresh)}
+              className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 ${
+                autoRefresh
+                  ? 'border-slate-900 bg-slate-900'
+                  : 'border-slate-300 bg-slate-200'
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-sm transition-transform ${
+                  autoRefresh ? 'translate-x-4' : 'translate-x-0.5'
+                }`}
+              />
+            </button>
+            <label
+              htmlFor="health-auto-refresh-toggle"
+              className="text-xs font-medium text-slate-700 cursor-pointer select-none whitespace-nowrap"
+            >
+              Auto-refresh{' '}
+              <span className="font-mono tabular-nums text-slate-500">
+                ({autoRefresh ? '30s' : 'Off'})
+              </span>
+            </label>
+          </div>
+
+          <button
+            type="button"
+            onClick={onRefresh}
+            disabled={refreshing}
+            className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <RefreshCw
+              className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`}
+              aria-hidden="true"
+            />
+            <span>{refreshing ? 'Refreshing...' : 'Refresh Metrics'}</span>
+          </button>
+        </div>
       </div>
 
       {!health ? (

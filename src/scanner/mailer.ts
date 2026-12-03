@@ -18,29 +18,37 @@ export function isValidEmail(email: string): boolean {
 
 export function buildCriticalAlertEmailBody(
   job: Pick<ScanJobSummary, 'scan_id' | 'scan_root'>,
-  criticalFindings: ScanFinding[],
+  findings: ScanFinding[],
   capabilities: Pick<HostCapabilities, 'active_mode' | 'storage_driver'>,
   host = 'localhost',
+  modeLabel: 'CRITICAL MALWARE & VIRUS ALERT REPORT' | 'COMPLETED SCAN SUMMARY REPORT' = 'CRITICAL MALWARE & VIRUS ALERT REPORT',
 ): string {
+  const criticalCount = findings.filter((f) => f.severity === 'critical').length;
   const lines = [
-    'FABHOSTED SECURITY - CRITICAL MALWARE & VIRUS ALERT REPORT',
+    `FABHOSTED SECURITY - ${modeLabel}`,
     '========================================================',
     `Host:           ${sanitizeEmailHeader(host)}`,
     `Scan ID:        ${sanitizeEmailHeader(job.scan_id)}`,
     `Target Root:    ${sanitizeEmailHeader(job.scan_root)}`,
     `Active Mode:    ${capabilities.active_mode}`,
     `Storage Driver: ${capabilities.storage_driver}`,
-    `Critical Hits:  ${criticalFindings.length}`,
+    `Total Findings: ${findings.length}`,
+    `Critical Hits:  ${criticalCount}`,
     `Timestamp UTC:  ${new Date().toISOString()}`,
     '',
-    'CRITICAL FINDINGS SUMMARY',
+    findings.length > 0 ? 'FINDINGS SUMMARY' : 'SCAN STATUS',
     '--------------------------------------------------------',
   ];
 
+  if (findings.length === 0) {
+    lines.push('No threats, malware signatures, unsafe permissions, or integrity drift were detected.');
+    return lines.join('\n');
+  }
+
   const limit = 50;
-  criticalFindings.slice(0, limit).forEach((f, idx) => {
+  findings.slice(0, limit).forEach((f, idx) => {
     const loc = f.line_number ? `${f.file_path}:${f.line_number}` : f.file_path;
-    lines.push(`${idx + 1}. [${f.rule_id}] ${f.title} (${f.category})`);
+    lines.push(`${idx + 1}. [${f.severity.toUpperCase()}] [${f.rule_id}] ${f.title} (${f.category})`);
     lines.push(`   Path:   ${loc}`);
     if (f.file_perms) {
       lines.push(`   Mode:   ${f.file_perms}`);
@@ -49,9 +57,9 @@ export function buildCriticalAlertEmailBody(
     lines.push('');
   });
 
-  if (criticalFindings.length > limit) {
+  if (findings.length > limit) {
     lines.push(
-      `... and ${criticalFindings.length - limit} additional critical findings. Export JSON/CSV from the dashboard for the full report.`,
+      `... and ${findings.length - limit} additional findings. Export JSON/CSV from the dashboard for the full report.`,
     );
   }
 
@@ -65,10 +73,11 @@ export function dispatchCriticalAlertNotification(
   capabilities: Pick<HostCapabilities, 'active_mode' | 'storage_driver'>,
 ): AlertNotificationResult {
   const criticalFindings = allFindings.filter((f) => f.severity === 'critical');
+  const notifyOn = config.notify_on === 'completed' ? 'completed' : 'critical';
   const recipient = sanitizeEmailHeader(config.recipient);
   const driver = config.driver === 'smtp' ? 'smtp' : 'mail';
 
-  if (criticalFindings.length === 0) {
+  if (notifyOn === 'critical' && criticalFindings.length === 0) {
     return {
       enabled: config.enabled,
       triggered: false,
@@ -107,10 +116,21 @@ export function dispatchCriticalAlertNotification(
     };
   }
 
-  const subject = sanitizeEmailHeader(
-    `[Fabhosted Security CRITICAL] ${criticalFindings.length} Critical Alert(s) on localhost (${job.scan_id})`,
+  const isCompletedReport = notifyOn === 'completed' && criticalFindings.length === 0;
+  const subject = isCompletedReport
+    ? sanitizeEmailHeader(
+        `[Fabhosted Security] Scan Completed (${allFindings.length} finding(s)) on localhost (${job.scan_id})`,
+      )
+    : sanitizeEmailHeader(
+        `[Fabhosted Security CRITICAL] ${criticalFindings.length} Critical Alert(s) on localhost (${job.scan_id})`,
+      );
+  const body = buildCriticalAlertEmailBody(
+    job,
+    isCompletedReport ? allFindings : criticalFindings,
+    capabilities,
+    'localhost',
+    isCompletedReport ? 'COMPLETED SCAN SUMMARY REPORT' : 'CRITICAL MALWARE & VIRUS ALERT REPORT',
   );
-  const body = buildCriticalAlertEmailBody(job, criticalFindings, capabilities);
 
   return {
     enabled: true,
@@ -119,7 +139,9 @@ export function dispatchCriticalAlertNotification(
     driver,
     recipient,
     critical_count: criticalFindings.length,
-    message: `Critical alert report queued/dispatched to ${recipient} via ${driver}.`,
+    message: isCompletedReport
+      ? `Scan completion report queued/dispatched to ${recipient} via ${driver}.`
+      : `Critical alert report queued/dispatched to ${recipient} via ${driver}.`,
     sent_at: new Date().toISOString(),
     subject,
     report_preview: body,

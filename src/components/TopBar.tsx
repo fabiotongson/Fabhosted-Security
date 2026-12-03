@@ -13,6 +13,7 @@ const SECTION_LABELS: Record<NavSection, string> = {
   overview: 'Scanner & Environment',
   findings: 'Findings & Reports',
   baseline: 'SHA-256 Integrity',
+  analytics: 'Scan Analytics',
   cron: 'Cron Schedule',
   'php-source': 'PHP 8.2+ Source & Deploy',
 };

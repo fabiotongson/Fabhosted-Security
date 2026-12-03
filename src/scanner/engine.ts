@@ -20,7 +20,6 @@ export class ScannerEngine {
   private readonly scannerSelfDir: string;
   private readonly defaultScanRoot: string;
   private readonly storage: ScannerStorage;
-  private readonly excludedDirs = ['node_modules', '.git/objects', 'vendor/bin', 'cache'];
 
   constructor(scannerSelfDir: string, defaultScanRoot: string, storage: ScannerStorage) {
     this.scannerSelfDir = path.resolve(scannerSelfDir);
@@ -45,7 +44,8 @@ export class ScannerEngine {
     return this.defaultScanRoot;
   }
 
-  enumerateFiles(scanRoot: string): string[] {
+  enumerateFiles(scanRoot: string, exclusionPatterns?: string[]): string[] {
+    const patterns = exclusionPatterns ?? this.storage.getExclusionPatterns();
     const files: string[] = [];
 
     const walk = (dir: string) => {
@@ -59,7 +59,7 @@ export class ScannerEngine {
       for (const entry of entries) {
         if (entry.isSymbolicLink()) continue;
         const abs = path.join(dir, entry.name);
-        if (isPathExcluded(abs, this.scannerSelfDir, scanRoot, this.excludedDirs)) {
+        if (isPathExcluded(abs, this.scannerSelfDir, scanRoot, patterns, entry.isDirectory())) {
           continue;
         }
         if (entry.isDirectory()) {
@@ -81,20 +81,24 @@ export class ScannerEngine {
     useClamAv?: boolean;
     profile?: EnvironmentProfile;
     customRoot?: string;
+    exclusionPatterns?: string[];
   }): ScanJobSummary {
     const scanRoot = this.resolveScanRoot(options.customRoot);
     const batchSize = Math.max(5, Math.min(1000, Number(options.batchSize) || 150));
-    const caps: HostCapabilities = detectCapabilities(options.profile ?? 'live', this.storage.getDriverName());
+    const profile = options.profile ?? 'live';
+    const caps: HostCapabilities = detectCapabilities(profile, this.storage.getDriverName());
     const enableClam = Boolean(options.useClamAv) && caps.clamav_hook_ready;
+    const patterns = options.exclusionPatterns ?? this.storage.getExclusionPatterns();
 
-    const queue = this.enumerateFiles(scanRoot);
+    const queue = this.enumerateFiles(scanRoot, patterns);
     const scanId = `scan_${new Date().toISOString().replace(/[-:T.]/g, '').slice(0, 14)}_${crypto.randomBytes(3).toString('hex')}`;
 
     const job: ScanJobSummary = {
       scan_id: scanId,
-      status: queue.length === 0 ? 'completed' : 'running',
+      status: 'running',
       scan_root: scanRoot,
       excluded_self_dir: this.scannerSelfDir,
+      excluded_patterns: patterns,
       batch_size: batchSize,
       cursor_offset: 0,
       processed_files: 0,
@@ -106,11 +110,97 @@ export class ScannerEngine {
       clamav_summary: null,
       alert_notification: null,
       started_at: new Date().toISOString(),
-      finished_at: queue.length === 0 ? new Date().toISOString() : null,
+      finished_at: null,
     };
 
-    this.storage.saveScanRecord({ job, queue, findings: [] });
-    return job;
+    const record: StoredScanRecord = { job, queue, findings: [] };
+    if (queue.length === 0) {
+      this.finalizeScanRecord(record, profile);
+    }
+    this.storage.saveScanRecord(record);
+    return record.job;
+  }
+
+  private finalizeScanRecord(record: StoredScanRecord, profile: EnvironmentProfile): void {
+    const { job, queue, findings } = record;
+    const baseline = this.storage.getBaseline().files;
+
+    if (Object.keys(baseline).length > 0) {
+      const seen = new Set(queue);
+      findings.push(...findDeletedBaselineFiles(job.scan_id, baseline, seen));
+    }
+
+    // Optional VPS ClamAV hook
+    if (job.use_clamav) {
+      const caps = detectCapabilities(profile, this.storage.getDriverName());
+      const flaggedDirs = Array.from(
+        new Set(
+          findings.map((f) => path.dirname(path.join(job.scan_root, ...f.file_path.split('/')))),
+        ),
+      ).slice(0, 10);
+
+      if (caps.profile === 'vps_sim' && flaggedDirs.length > 0) {
+        const uniqueMalwareFiles = Array.from(
+          new Set(findings.filter((f) => f.category === 'malware').map((m) => m.file_path)),
+        );
+        const infected = uniqueMalwareFiles.map((relPath) => ({
+          path: path.join(job.scan_root, ...relPath.split('/')),
+          signature: 'Php.Trojan.ObfuscatedEval-FHSEC',
+        }));
+        job.clamav_summary = {
+          executed: true,
+          scanned_dirs: flaggedDirs,
+          infected_files: infected,
+          raw_exit_notes: `ClamAV swept ${flaggedDirs.length} flagged director(ies) in VPS/Elevated Mode.`,
+        };
+        for (const hit of infected) {
+          const relHit = path.relative(job.scan_root, hit.path).replace(/\\/g, '/');
+          findings.push({
+            id: crypto.randomUUID(),
+            scan_id: job.scan_id,
+            category: 'clamav',
+            severity: 'critical',
+            file_path: relHit,
+            rule_id: 'CLAMAV-FOUND',
+            title: `ClamAV threat detected: ${hit.signature}`,
+            detail: 'Confirmed by ClamAV hook sweep on flagged directory.',
+            line_number: null,
+            snippet: null,
+            file_perms: null,
+            sha256: null,
+            detected_at: new Date().toISOString(),
+          });
+        }
+      } else if (caps.cli_tools.clamscan.available && caps.cli_tools.clamscan.path && flaggedDirs.length > 0) {
+        try {
+          const output = execFileSync(
+            caps.cli_tools.clamscan.path,
+            ['--no-summary', '--infected', '-r', ...flaggedDirs],
+            { encoding: 'utf8', timeout: 15000 },
+          );
+          job.clamav_summary = {
+            executed: true,
+            scanned_dirs: flaggedDirs,
+            infected_files: [],
+            raw_exit_notes: output.trim() || 'No ClamAV signatures matched.',
+          };
+        } catch (err: any) {
+          job.clamav_summary = {
+            executed: true,
+            scanned_dirs: flaggedDirs,
+            infected_files: [],
+            raw_exit_notes: String(err?.stdout || err?.message || 'ClamAV completed with warnings.'),
+          };
+        }
+      }
+    }
+
+    const caps = detectCapabilities(profile, this.storage.getDriverName());
+    const notifConfig = this.storage.getNotificationConfig();
+    job.alert_notification = dispatchCriticalAlertNotification(notifConfig, job, findings, caps);
+
+    job.status = 'completed';
+    job.finished_at = new Date().toISOString();
   }
 
   processNextChunk(scanId: string, profile: EnvironmentProfile = 'live'): StoredScanRecord {
@@ -166,82 +256,7 @@ export class ScannerEngine {
     findings.push(...batchFindings);
 
     if (newOffset >= queue.length) {
-      if (Object.keys(baseline).length > 0) {
-        const seen = new Set(queue);
-        findings.push(...findDeletedBaselineFiles(scanId, baseline, seen));
-      }
-
-      // Optional VPS ClamAV hook
-      if (job.use_clamav) {
-        const caps = detectCapabilities(profile, this.storage.getDriverName());
-        const flaggedDirs = Array.from(
-          new Set(
-            findings.map((f) => path.dirname(path.join(job.scan_root, ...f.file_path.split('/')))),
-          ),
-        ).slice(0, 10);
-
-        if (caps.profile === 'vps_sim' && flaggedDirs.length > 0) {
-          const uniqueMalwareFiles = Array.from(
-            new Set(findings.filter((f) => f.category === 'malware').map((m) => m.file_path)),
-          );
-          const infected = uniqueMalwareFiles.map((relPath) => ({
-            path: path.join(job.scan_root, ...relPath.split('/')),
-            signature: 'Php.Trojan.ObfuscatedEval-FHSEC',
-          }));
-          job.clamav_summary = {
-            executed: true,
-            scanned_dirs: flaggedDirs,
-            infected_files: infected,
-            raw_exit_notes: `ClamAV swept ${flaggedDirs.length} flagged director(ies) in VPS/Elevated Mode.`,
-          };
-          for (const hit of infected) {
-            const relHit = path.relative(job.scan_root, hit.path).replace(/\\/g, '/');
-            findings.push({
-              id: crypto.randomUUID(),
-              scan_id: scanId,
-              category: 'clamav',
-              severity: 'critical',
-              file_path: relHit,
-              rule_id: 'CLAMAV-FOUND',
-              title: `ClamAV threat detected: ${hit.signature}`,
-              detail: 'Confirmed by ClamAV hook sweep on flagged directory.',
-              line_number: null,
-              snippet: null,
-              file_perms: null,
-              sha256: null,
-              detected_at: new Date().toISOString(),
-            });
-          }
-        } else if (caps.cli_tools.clamscan.available && caps.cli_tools.clamscan.path && flaggedDirs.length > 0) {
-          try {
-            const output = execFileSync(
-              caps.cli_tools.clamscan.path,
-              ['--no-summary', '--infected', '-r', ...flaggedDirs],
-              { encoding: 'utf8', timeout: 15000 },
-            );
-            job.clamav_summary = {
-              executed: true,
-              scanned_dirs: flaggedDirs,
-              infected_files: [],
-              raw_exit_notes: output.trim() || 'No ClamAV signatures matched.',
-            };
-          } catch (err: any) {
-            job.clamav_summary = {
-              executed: true,
-              scanned_dirs: flaggedDirs,
-              infected_files: [],
-              raw_exit_notes: String(err?.stdout || err?.message || 'ClamAV completed with warnings.'),
-            };
-          }
-        }
-      }
-
-      const caps = detectCapabilities(profile, this.storage.getDriverName());
-      const notifConfig = this.storage.getNotificationConfig();
-      job.alert_notification = dispatchCriticalAlertNotification(notifConfig, job, findings, caps);
-
-      job.status = 'completed';
-      job.finished_at = new Date().toISOString();
+      this.finalizeScanRecord(record, profile);
     }
 
     this.storage.saveScanRecord(record);

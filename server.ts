@@ -5,13 +5,15 @@ import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import dotenv from 'dotenv';
 import { detectCapabilities } from './src/scanner/capability';
+import { buildScanAnalyticsSeries } from './src/scanner/analytics';
 import { exportFindingsCsv, exportFindingsJson } from './src/scanner/detectors';
 import { ScannerEngine } from './src/scanner/engine';
+import { DEFAULT_EXCLUSION_PATTERNS, parseExclusionPatterns } from './src/scanner/glob';
 import { isValidEmail, sanitizeEmailHeader } from './src/scanner/mailer';
 import { ScannerStorage } from './src/scanner/storage';
 import { collectSystemHealth } from './src/scanner/systemHealth';
 import { buildPhpTarGzBundle } from './src/scanner/tarBundle';
-import type { EnvironmentProfile, PhpSourceFile } from './src/scanner/types';
+import type { EnvironmentProfile, PhpSourceFile, ScanHistoryItem } from './src/scanner/types';
 
 dotenv.config();
 
@@ -246,16 +248,72 @@ async function main() {
     const capabilities = detectCapabilities(profile, storage.getDriverName());
     const systemHealth = collectSystemHealth(profile, SAMPLE_SITE_DIR, capabilities);
     const latest = storage.getLatestScanRecord();
+    const toHistoryItem = (rec: ReturnType<typeof storage.getRecentScanRecords>[number]): ScanHistoryItem => ({
+      scan_id: rec.job.scan_id,
+      status: rec.job.status,
+      started_at: rec.job.started_at,
+      finished_at: rec.job.finished_at,
+      processed_files: rec.job.processed_files,
+      total_files: rec.job.total_files,
+      total_threats: rec.findings.length,
+      critical_count: rec.findings.filter((f) => f.severity === 'critical').length,
+    });
+
     res.json({
       capabilities,
       system_health: systemHealth,
       baseline: storage.getBaseline().meta,
       latest_scan: latest ? latest.job : null,
       latest_findings: latest ? latest.findings : [],
+      recent_scans: storage.getRecentScanRecords(25).map(toHistoryItem),
+      scan_analytics: buildScanAnalyticsSeries(storage.getRecentScanRecords(10), 10),
       notification_config: storage.getNotificationConfig(),
+      exclusion_patterns: storage.getExclusionPatterns(),
       excluded_self_dir: PHP_SCANNER_DIR,
       default_scan_root: SAMPLE_SITE_DIR,
     });
+  });
+
+  app.get('/api/scans', requireAuth, (req, res) => {
+    const requestedLimit = Number(req.query.limit || 25);
+    const limit = Number.isFinite(requestedLimit)
+      ? Math.max(1, Math.min(50, Math.floor(requestedLimit)))
+      : 25;
+    const scans: ScanHistoryItem[] = storage.getRecentScanRecords(limit).map((rec) => ({
+      scan_id: rec.job.scan_id,
+      status: rec.job.status,
+      started_at: rec.job.started_at,
+      finished_at: rec.job.finished_at,
+      processed_files: rec.job.processed_files,
+      total_files: rec.job.total_files,
+      total_threats: rec.findings.length,
+      critical_count: rec.findings.filter((f) => f.severity === 'critical').length,
+    }));
+    res.json({ scans });
+  });
+
+  app.get('/api/scan/findings', requireAuth, (req, res) => {
+    const requestedScanId = typeof req.query.scan_id === 'string' ? req.query.scan_id.trim() : '';
+    const record = requestedScanId
+      ? storage.getScanRecord(requestedScanId)
+      : storage.getLatestScanRecord();
+    if (!record) {
+      res.status(404).json({ error: 'Scan job not found.' });
+      return;
+    }
+    res.json({
+      job: record.job,
+      findings: record.findings,
+    });
+  });
+
+  app.get('/api/analytics', requireAuth, (req, res) => {
+    const requestedLimit = Number(req.query.limit || 10);
+    const limit = Number.isFinite(requestedLimit)
+      ? Math.max(1, Math.min(50, Math.floor(requestedLimit)))
+      : 10;
+    const series = buildScanAnalyticsSeries(storage.getRecentScanRecords(limit), limit);
+    res.json({ series });
   });
 
   app.get('/api/system-health', requireAuth, (req, res) => {
@@ -276,6 +334,7 @@ async function main() {
     const recipient = sanitizeEmailHeader(String(req.body?.recipient ?? ''));
     const from = sanitizeEmailHeader(String(req.body?.from ?? 'fabhosted-security@localhost'));
     const driver = req.body?.driver === 'smtp' ? 'smtp' : 'mail';
+    const notifyOn = req.body?.notify_on === 'critical' ? 'critical' : 'completed';
 
     if (enabled && !isValidEmail(recipient)) {
       res.status(400).json({ error: 'Please enter a valid recipient email address.' });
@@ -287,11 +346,37 @@ async function main() {
       recipient: recipient || 'security@example.com',
       from: isValidEmail(from) ? from : 'fabhosted-security@localhost',
       driver,
+      notify_on: notifyOn,
     });
     res.json({ config: saved });
   });
 
+  app.get('/api/settings/exclusions', requireAuth, (_req, res) => {
+    res.json({
+      patterns: storage.getExclusionPatterns(),
+      defaults: DEFAULT_EXCLUSION_PATTERNS,
+    });
+  });
+
+  app.post('/api/settings/exclusions', requireAuth, (req, res) => {
+    const raw = req.body?.patterns;
+    if (typeof raw !== 'string' && !Array.isArray(raw)) {
+      res.status(400).json({ error: 'Exclusion patterns must be a list or newline-delimited string.' });
+      return;
+    }
+    const parsed = parseExclusionPatterns(raw);
+    if (parsed.error) {
+      res.status(400).json({ error: parsed.error });
+      return;
+    }
+    const saved = storage.saveExclusionPatterns(parsed.patterns);
+    res.json({ patterns: saved });
+  });
+
   app.post('/api/scan/start', requireAuth, (req, res) => {
+    if (!fs.existsSync(SAMPLE_SITE_DIR)) {
+      prepareRuntimeSampleSite();
+    }
     const batchSize = typeof req.body?.batch_size === 'number' ? req.body.batch_size : 150;
     const useClamAv = Boolean(req.body?.use_clamav);
     const rawProfile = String(req.body?.profile || 'live');
@@ -299,13 +384,33 @@ async function main() {
       rawProfile === 'shared_sim' || rawProfile === 'vps_sim' ? rawProfile : 'live';
     const customRoot = typeof req.body?.scan_root === 'string' ? req.body.scan_root : undefined;
 
+    let exclusionPatterns: string[] | undefined;
+    if (req.body?.exclusion_patterns !== undefined) {
+      const rawExclusions = req.body.exclusion_patterns;
+      if (typeof rawExclusions !== 'string' && !Array.isArray(rawExclusions)) {
+        res.status(400).json({ error: 'Invalid exclusion_patterns format.' });
+        return;
+      }
+      const parsed = parseExclusionPatterns(rawExclusions);
+      if (parsed.error) {
+        res.status(400).json({ error: parsed.error });
+        return;
+      }
+      exclusionPatterns = parsed.patterns;
+    }
+
     const job = engine.startScan({
       batchSize,
       useClamAv,
       profile,
       customRoot,
+      exclusionPatterns,
     });
-    res.json({ job });
+    const record = storage.getScanRecord(job.scan_id);
+    res.json({
+      job,
+      findings: record?.findings ?? [],
+    });
   });
 
   app.post('/api/scan/chunk', requireAuth, (req, res) => {
@@ -341,6 +446,9 @@ async function main() {
   });
 
   app.post('/api/baseline/create', requireAuth, (_req, res) => {
+    if (!fs.existsSync(SAMPLE_SITE_DIR)) {
+      prepareRuntimeSampleSite();
+    }
     const meta = engine.buildBaseline();
     const baseline = storage.getBaseline();
     res.json({

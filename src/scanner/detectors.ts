@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
+import { matchesGlobPattern } from './glob';
 import type { HostCapabilities, ScanFinding, ScanJobSummary } from './types';
 
 const TARGET_EXTENSIONS = new Set([
@@ -309,7 +310,8 @@ export function isPathExcluded(
   candidateAbsPath: string,
   scannerSelfAbsPath: string,
   scanRootAbsPath: string,
-  excludedDirs: string[],
+  excludedPatterns: string[],
+  isDirectory = false,
 ): boolean {
   const cand = path.resolve(candidateAbsPath);
   const selfDir = path.resolve(scannerSelfAbsPath);
@@ -320,12 +322,12 @@ export function isPathExcluded(
   }
 
   const rel = path.relative(rootDir, cand).replace(/\\/g, '/');
-  const base = path.basename(cand);
+  if (!rel || rel === '.') {
+    return false;
+  }
 
-  for (const ex of excludedDirs) {
-    const clean = ex.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
-    if (!clean) continue;
-    if (rel === clean || base === clean || rel.startsWith(clean + '/')) {
+  for (const pattern of excludedPatterns) {
+    if (matchesGlobPattern(rel, pattern, isDirectory)) {
       return true;
     }
   }

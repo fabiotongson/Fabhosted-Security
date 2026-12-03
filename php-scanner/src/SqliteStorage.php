@@ -184,6 +184,25 @@ final class SqliteStorage implements StorageInterface
         return is_array($row) ? $this->hydrateJob($row) : null;
     }
 
+    public function getRecentScanJobs(int $limit = 10): array
+    {
+        $safeLimit = max(1, min(50, $limit));
+        $stmt = $this->pdo->prepare('SELECT * FROM scan_jobs ORDER BY started_at DESC LIMIT :limit');
+        $stmt->bindValue(':limit', $safeLimit, PDO::PARAM_INT);
+        $stmt->execute();
+        $rows = $stmt->fetchAll();
+        if (!is_array($rows)) {
+            return [];
+        }
+        $jobs = [];
+        foreach ($rows as $row) {
+            if (is_array($row)) {
+                $jobs[] = $this->hydrateJob($row);
+            }
+        }
+        return $jobs;
+    }
+
     /**
      * @param array<string, mixed> $row
      * @return array<string, mixed>

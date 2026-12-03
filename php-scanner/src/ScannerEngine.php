@@ -73,7 +73,7 @@ final class ScannerEngine
 
         $job = [
             'scan_id' => $scanId,
-            'status' => count($queue) === 0 ? 'completed' : 'running',
+            'status' => 'running',
             'scan_root' => $root,
             'batch_size' => $effectiveBatch,
             'cursor_offset' => 0,
@@ -84,8 +84,22 @@ final class ScannerEngine
             'clamav_summary' => null,
             'alert_notification' => null,
             'started_at' => gmdate('c'),
-            'finished_at' => count($queue) === 0 ? gmdate('c') : null,
+            'finished_at' => null,
         ];
+
+        if (count($queue) === 0) {
+            $baseline = $this->storage->getBaselineHashes();
+            if ($baseline !== []) {
+                $deletedFindings = $this->integrityDetector->detectDeletedFiles($baseline, []);
+                if ($deletedFindings !== []) {
+                    $this->storage->appendFindings($scanId, $deletedFindings);
+                }
+            }
+            $allFindings = $this->storage->getFindings($scanId);
+            $job['alert_notification'] = $this->mailer->sendCriticalAlert($job, $allFindings, $capabilities);
+            $job['status'] = 'completed';
+            $job['finished_at'] = gmdate('c');
+        }
 
         $this->storage->saveScanJob($job);
 
@@ -186,12 +200,8 @@ final class ScannerEngine
             }
 
             $allFindings = $this->storage->getFindings($scanId);
-            $criticalFindings = array_values(array_filter(
-                $allFindings,
-                static fn(array $f): bool => strtolower((string) ($f['severity'] ?? '')) === 'critical'
-            ));
             $capabilities = $capabilities ?? $this->capabilityDetector->detect();
-            $job['alert_notification'] = $this->mailer->sendCriticalAlert($job, $criticalFindings, $capabilities);
+            $job['alert_notification'] = $this->mailer->sendCriticalAlert($job, $allFindings, $capabilities);
 
             $job['status'] = 'completed';
             $job['finished_at'] = gmdate('c');
@@ -255,10 +265,14 @@ final class ScannerEngine
      */
     private function enumerateFiles(string $root): array
     {
-        $excludedDirs = array_map(
-            static fn(string $d): string => trim(str_replace('\\', '/', $d), '/'),
-            (array) ($this->config['excluded_dirs'] ?? [])
+        $rawPatterns = array_merge(
+            (array) ($this->config['excluded_dirs'] ?? []),
+            (array) ($this->config['excluded_globs'] ?? [])
         );
+        $patterns = array_values(array_filter(array_map(
+            static fn($p): string => ltrim(str_replace('\\', '/', trim((string) $p)), './'),
+            $rawPatterns
+        ), static fn(string $p): bool => $p !== '' && !str_contains($p, '..')));
 
         $scannerDirNorm = str_replace('\\', '/', rtrim($this->scannerDir, '/\\'));
         $rootNorm = str_replace('\\', '/', rtrim($root, '/\\'));
@@ -268,9 +282,10 @@ final class ScannerEngine
             FilesystemIterator::SKIP_DOTS | FilesystemIterator::CURRENT_AS_FILEINFO
         );
 
+        $self = $this;
         $filter = new RecursiveCallbackFilterIterator(
             $dirIterator,
-            static function (SplFileInfo $current) use ($scannerDirNorm, $rootNorm, $excludedDirs): bool {
+            static function (SplFileInfo $current) use ($scannerDirNorm, $rootNorm, $patterns, $self): bool {
                 if ($current->isLink()) {
                     return false;
                 }
@@ -280,10 +295,10 @@ final class ScannerEngine
                     return false;
                 }
 
-                if ($current->isDir()) {
-                    $rel = ltrim(substr($path, strlen($rootNorm)), '/');
-                    foreach ($excludedDirs as $ex) {
-                        if ($ex !== '' && ($rel === $ex || basename($path) === $ex || str_starts_with($rel, $ex . '/'))) {
+                $rel = ltrim(substr($path, strlen($rootNorm)), '/');
+                if ($rel !== '') {
+                    foreach ($patterns as $pat) {
+                        if ($self->matchesGlobPattern($rel, $pat, $current->isDir())) {
                             return false;
                         }
                     }
@@ -308,6 +323,96 @@ final class ScannerEngine
 
         sort($files, SORT_STRING);
         return $files;
+    }
+
+    private function matchesGlobPattern(string $relPosix, string $rawPattern, bool $isDirectory = false): bool
+    {
+        $rel = trim(str_replace('\\', '/', $relPosix), '/');
+        $pat = ltrim(str_replace('\\', '/', trim($rawPattern)), './');
+        if ($rel === '' || $pat === '' || str_contains($pat, '..')) {
+            return false;
+        }
+
+        $base = str_contains($rel, '/') ? substr($rel, (int) strrpos($rel, '/') + 1) : $rel;
+
+        if (str_ends_with($pat, '/') || str_ends_with($pat, '/*') || str_ends_with($pat, '/**')) {
+            $dirPrefix = preg_replace('/(?:\/\*\*|\/\*|\/)+$/', '', $pat) ?: '';
+            if ($dirPrefix !== '') {
+                $dirRegex = $this->globToRegex($dirPrefix);
+                if ($isDirectory && preg_match($dirRegex, $rel) === 1) {
+                    return true;
+                }
+                $parts = explode('/', $rel);
+                $count = count($parts);
+                for ($idx = 1; $idx < $count; $idx++) {
+                    $ancestor = implode('/', array_slice($parts, 0, $idx));
+                    if (preg_match($dirRegex, $ancestor) === 1) {
+                        return true;
+                    }
+                }
+                if (!str_contains($dirPrefix, '/')) {
+                    foreach ($parts as $idx => $seg) {
+                        if (($isDirectory || $idx < $count - 1) && preg_match($dirRegex, $seg) === 1) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!str_contains($pat, '/')) {
+            $re = $this->globToRegex($pat);
+            if (preg_match($re, $rel) === 1 || preg_match($re, $base) === 1) {
+                return true;
+            }
+            if (!str_contains($pat, '*') && !str_contains($pat, '?')) {
+                return in_array($pat, explode('/', $rel), true);
+            }
+            return false;
+        }
+
+        if (preg_match($this->globToRegex($pat), $rel) === 1) {
+            return true;
+        }
+
+        if (!str_contains($pat, '*') && !str_contains($pat, '?') && str_starts_with($rel, $pat . '/')) {
+            return true;
+        }
+
+        return false;
+    }
+
+    private function globToRegex(string $pattern): string
+    {
+        $len = strlen($pattern);
+        $regex = '#^';
+        $i = 0;
+        while ($i < $len) {
+            $ch = $pattern[$i];
+            if ($ch === '*') {
+                if (($pattern[$i + 1] ?? '') === '*') {
+                    if (($pattern[$i + 2] ?? '') === '/') {
+                        $regex .= '(?:.*/)?';
+                        $i += 3;
+                        continue;
+                    }
+                    $regex .= '.*';
+                    $i += 2;
+                    continue;
+                }
+                $regex .= '[^/]*';
+                $i += 1;
+                continue;
+            }
+            if ($ch === '?') {
+                $regex .= '[^/]';
+                $i += 1;
+                continue;
+            }
+            $regex .= preg_quote($ch, '#');
+            $i += 1;
+        }
+        return $regex . '$#';
     }
 
     /**

@@ -28,12 +28,18 @@ return [
     // Maximum file size (bytes) read into memory for heuristic malware scanning (default 2 MB).
     'max_scan_file_bytes' => 2 * 1024 * 1024,
 
-    // Directories to skip during recursive traversal (relative names or subpaths).
+    // Directories or glob patterns to skip during recursive traversal (e.g. 'node_modules/*', 'cache/*.tmp').
     'excluded_dirs' => [
         'node_modules',
         '.git/objects',
         'vendor/bin',
         'cache',
+    ],
+    'excluded_globs' => [
+        'node_modules/*',
+        '.git/objects/*',
+        'vendor/bin/*',
+        'cache/*.tmp',
     ],
 
     // Storage directory for SQLite database and JSON fallback state.
@@ -42,8 +48,9 @@ return [
     // Session cookie lifetime in seconds.
     'session_ttl' => 3600 * 8,
 
-    // Critical Security Alert Email Notifications
+    // Security Alert Email Notifications
     'email_notifications_enabled' => false,
+    'email_notify_on' => 'completed', // 'completed' (every finished scan) or 'critical' (critical findings only)
     'alert_email_to' => 'security@example.com',
     'alert_email_from' => 'fabhosted-security@localhost',
     'mail_driver' => 'mail', // 'mail' (PHP mail()) or 'smtp'

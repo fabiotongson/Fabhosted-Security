@@ -32,6 +32,11 @@ interface StorageInterface
     public function getLatestScanJob(): ?array;
 
     /**
+     * @return array<int, array<string, mixed>>
+     */
+    public function getRecentScanJobs(int $limit = 10): array;
+
+    /**
      * @param array<int, array<string, mixed>> $findings
      */
     public function appendFindings(string $scanId, array $findings): void;

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { DEFAULT_EXCLUSION_PATTERNS } from './glob';
 import type {
   AlertNotificationConfig,
   BaselineMeta,
@@ -17,6 +18,7 @@ export interface StoredScanRecord {
 interface JsonStoreShape {
   adminHash: string | null;
   notificationConfig?: AlertNotificationConfig;
+  exclusionPatterns?: string[];
   baseline: {
     meta: BaselineMeta | null;
     files: Record<string, string>;
@@ -132,6 +134,18 @@ export class ScannerStorage {
     return this.state.scans[this.state.latestScanId] ?? null;
   }
 
+  getRecentScanRecords(limit = 10): StoredScanRecord[] {
+    const safeLimit = Math.max(1, Math.min(50, Math.floor(limit) || 10));
+    return Object.values(this.state.scans)
+      .sort((a, b) => {
+        const tA = Date.parse(a.job.started_at) || 0;
+        const tB = Date.parse(b.job.started_at) || 0;
+        if (tB !== tA) return tB - tA;
+        return b.job.scan_id.localeCompare(a.job.scan_id);
+      })
+      .slice(0, safeLimit);
+  }
+
   getBaseline(): { meta: BaselineMeta | null; files: Record<string, string> } {
     return this.state.baseline;
   }
@@ -148,19 +162,32 @@ export class ScannerStorage {
   }
 
   getNotificationConfig(): AlertNotificationConfig {
-    return (
-      this.state.notificationConfig ?? {
-        enabled: false,
-        recipient: 'security@example.com',
-        from: 'fabhosted-security@localhost',
-        driver: 'mail',
-      }
-    );
+    return {
+      enabled: false,
+      recipient: 'security@example.com',
+      from: 'fabhosted-security@localhost',
+      driver: 'mail',
+      notify_on: 'completed',
+      ...(this.state.notificationConfig ?? {}),
+    };
   }
 
   saveNotificationConfig(config: AlertNotificationConfig): AlertNotificationConfig {
     this.state.notificationConfig = config;
     this.persist();
     return config;
+  }
+
+  getExclusionPatterns(): string[] {
+    if (Array.isArray(this.state.exclusionPatterns)) {
+      return [...this.state.exclusionPatterns];
+    }
+    return [...DEFAULT_EXCLUSION_PATTERNS];
+  }
+
+  saveExclusionPatterns(patterns: string[]): string[] {
+    this.state.exclusionPatterns = [...patterns];
+    this.persist();
+    return [...patterns];
   }
 }

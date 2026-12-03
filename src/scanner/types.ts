@@ -50,11 +50,14 @@ export interface ScanFinding {
   detected_at: string;
 }
 
+export type AlertTriggerMode = 'completed' | 'critical';
+
 export interface AlertNotificationConfig {
   enabled: boolean;
   recipient: string;
   from: string;
   driver: 'mail' | 'smtp';
+  notify_on?: AlertTriggerMode;
 }
 
 export interface AlertNotificationResult {
@@ -82,6 +85,7 @@ export interface ScanJobSummary {
   progress_percent: number;
   batch_number: number;
   use_clamav: boolean;
+  excluded_patterns?: string[];
   last_batch_findings: number;
   clamav_summary: {
     executed: boolean;
@@ -147,4 +151,63 @@ export interface SystemHealthReport {
     };
   };
 }
+
+export interface ScanAnalyticsPoint {
+  scan_id: string;
+  short_label: string;
+  started_at: string;
+  finished_at: string | null;
+  status: 'running' | 'completed';
+  processed_files: number;
+  total_files: number;
+  total_threats: number;
+  critical_count: number;
+  high_count: number;
+  medium_count: number;
+  info_count: number;
+  malware_count: number;
+  integrity_count: number;
+  permissions_count: number;
+  exposed_count: number;
+  clamav_count: number;
+}
+
+export interface ThreatTrendSummary {
+  total_scans: number;
+  latest_threats: number;
+  previous_threats: number | null;
+  delta_threats: number;
+  average_threats: number;
+  peak_threats: number;
+  peak_scan_id: string | null;
+  latest_critical: number;
+  direction: 'up' | 'down' | 'flat' | 'insufficient';
+}
+
+export type FindingDiffStatus = 'new' | 'resolved' | 'unchanged';
+
+export interface AnnotatedFinding extends ScanFinding {
+  diff_status: FindingDiffStatus;
+}
+
+export interface FindingsComparisonResult {
+  current_scan_id: string | null;
+  baseline_scan_id: string;
+  new_count: number;
+  resolved_count: number;
+  unchanged_count: number;
+  entries: AnnotatedFinding[];
+}
+
+export interface ScanHistoryItem {
+  scan_id: string;
+  status: 'running' | 'completed';
+  started_at: string;
+  finished_at: string | null;
+  processed_files: number;
+  total_files: number;
+  total_threats: number;
+  critical_count: number;
+}
+
 

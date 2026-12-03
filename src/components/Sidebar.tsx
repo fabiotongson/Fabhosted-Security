@@ -7,16 +7,18 @@ import {
   Fingerprint,
   LogOut,
   ShieldCheck,
+  TrendingUp,
 } from 'lucide-react';
 import type { HostCapabilities } from '../scanner/types';
 
-export type NavSection = 'overview' | 'findings' | 'baseline' | 'cron' | 'php-source';
+export type NavSection = 'overview' | 'findings' | 'baseline' | 'analytics' | 'cron' | 'php-source';
 
 interface SidebarProps {
   activeSection: NavSection;
   onSelectSection: (section: NavSection) => void;
   capabilities: HostCapabilities | null;
   findingsCount: number;
+  analyticsCount: number;
   onLogout: () => void;
 }
 
@@ -25,6 +27,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSelectSection,
   capabilities,
   findingsCount,
+  analyticsCount,
   onLogout,
 }) => {
   const navItems: Array<{
@@ -48,6 +51,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
       id: 'baseline',
       label: 'SHA-256 Integrity',
       icon: <Fingerprint className="w-4 h-4 shrink-0" aria-hidden="true" />,
+    },
+    {
+      id: 'analytics',
+      label: 'Scan Analytics',
+      icon: <TrendingUp className="w-4 h-4 shrink-0" aria-hidden="true" />,
+      meta: analyticsCount > 0 ? String(analyticsCount) : undefined,
     },
     {
       id: 'cron',

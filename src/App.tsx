@@ -1,19 +1,23 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { LoginScreen } from './components/LoginScreen';
 import { Sidebar, type NavSection } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
 import { OverviewScanView } from './components/OverviewScanView';
 import { FindingsView } from './components/FindingsView';
 import { BaselineView } from './components/BaselineView';
+import { ScanAnalyticsView } from './components/ScanAnalyticsView';
 import { CronScheduleView } from './components/CronScheduleView';
 import { PhpSourceView } from './components/PhpSourceView';
+import { DEFAULT_EXCLUSION_PATTERNS } from './scanner/glob';
 import type {
   AlertNotificationConfig,
   BaselineMeta,
   EnvironmentProfile,
   HostCapabilities,
   PhpSourceFile,
+  ScanAnalyticsPoint,
   ScanFinding,
+  ScanHistoryItem,
   ScanJobSummary,
   SystemHealthReport,
 } from './scanner/types';
@@ -40,12 +44,23 @@ export default function App() {
   const [capabilities, setCapabilities] = useState<HostCapabilities | null>(null);
   const [systemHealth, setSystemHealth] = useState<SystemHealthReport | null>(null);
   const [refreshingHealth, setRefreshingHealth] = useState<boolean>(false);
+  const refreshingHealthRef = useRef<boolean>(false);
+  const [autoRefreshHealth, setAutoRefreshHealth] = useState<boolean>(false);
   const [batchSize, setBatchSize] = useState<number>(150);
   const [useClamAv, setUseClamAv] = useState<boolean>(false);
 
   const [scanJob, setScanJob] = useState<ScanJobSummary | null>(null);
   const [scanning, setScanning] = useState<boolean>(false);
   const [findings, setFindings] = useState<ScanFinding[]>([]);
+  const [recentScans, setRecentScans] = useState<ScanHistoryItem[]>([]);
+  const [compareBaseline, setCompareBaseline] = useState<{
+    scanId: string;
+    findings: ScanFinding[];
+  } | null>(null);
+  const [loadingCompare, setLoadingCompare] = useState<boolean>(false);
+  const [compareError, setCompareError] = useState<string | null>(null);
+  const [scanAnalytics, setScanAnalytics] = useState<ScanAnalyticsPoint[]>([]);
+  const [loadingAnalytics, setLoadingAnalytics] = useState<boolean>(false);
   const [baselineMeta, setBaselineMeta] = useState<BaselineMeta | null>(null);
   const [baselineFiles, setBaselineFiles] = useState<Array<{ file_path: string; sha256: string }>>([]);
   const [excludedSelfDir, setExcludedSelfDir] = useState<string>('php-scanner');
@@ -56,7 +71,9 @@ export default function App() {
     recipient: 'security@example.com',
     from: 'fabhosted-security@localhost',
     driver: 'mail',
+    notify_on: 'completed',
   });
+  const [exclusionPatterns, setExclusionPatterns] = useState<string[]>(DEFAULT_EXCLUSION_PATTERNS);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
   const authFetch = useCallback(
@@ -113,6 +130,9 @@ export default function App() {
         setExcludedSelfDir(capData.excluded_self_dir || 'php-scanner');
         setDefaultScanRoot(capData.default_scan_root || 'sample-site');
         if (capData.notification_config) setNotificationConfig(capData.notification_config);
+        if (Array.isArray(capData.exclusion_patterns)) setExclusionPatterns(capData.exclusion_patterns);
+        if (Array.isArray(capData.recent_scans)) setRecentScans(capData.recent_scans);
+        if (Array.isArray(capData.scan_analytics)) setScanAnalytics(capData.scan_analytics);
         if (capData.latest_scan) setScanJob(capData.latest_scan);
         if (Array.isArray(capData.latest_findings)) setFindings(capData.latest_findings);
 
@@ -151,8 +171,9 @@ export default function App() {
     }
   };
 
-  const handleRefreshHealth = async () => {
-    if (!token || refreshingHealth) return;
+  const handleRefreshHealth = useCallback(async () => {
+    if (!token || refreshingHealthRef.current) return;
+    refreshingHealthRef.current = true;
     setRefreshingHealth(true);
     try {
       const res = await authFetch(`/api/system-health?profile=${encodeURIComponent(profile)}`);
@@ -163,9 +184,68 @@ export default function App() {
     } catch {
       // ignore transient errors
     } finally {
+      refreshingHealthRef.current = false;
       setRefreshingHealth(false);
     }
-  };
+  }, [token, profile, authFetch]);
+
+  const handleRefreshAnalytics = useCallback(async () => {
+    if (!token) return;
+    setLoadingAnalytics(true);
+    try {
+      const [analyticsRes, scansRes] = await Promise.all([
+        authFetch('/api/analytics?limit=10'),
+        authFetch('/api/scans?limit=25'),
+      ]);
+      const analyticsData = await analyticsRes.json();
+      if (analyticsRes.ok && Array.isArray(analyticsData.series)) {
+        setScanAnalytics(analyticsData.series);
+      }
+      const scansData = await scansRes.json();
+      if (scansRes.ok && Array.isArray(scansData.scans)) {
+        setRecentScans(scansData.scans);
+      }
+    } catch {
+      // ignore transient errors
+    } finally {
+      setLoadingAnalytics(false);
+    }
+  }, [token, authFetch]);
+
+  const handleCompareScan = useCallback(
+    async (baselineScanId: string | null) => {
+      const trimmed = baselineScanId?.trim() || '';
+      if (!trimmed) {
+        setCompareBaseline(null);
+        setCompareError(null);
+        return;
+      }
+      if (!token) return;
+      setLoadingCompare(true);
+      setCompareError(null);
+      try {
+        const res = await authFetch(
+          `/api/scan/findings?scan_id=${encodeURIComponent(trimmed)}`,
+        );
+        const data = await res.json();
+        if (!res.ok) {
+          setCompareBaseline(null);
+          setCompareError(data.error || `Scan job "${trimmed}" was not found.`);
+          return;
+        }
+        setCompareBaseline({
+          scanId: data.job?.scan_id || trimmed,
+          findings: Array.isArray(data.findings) ? data.findings : [],
+        });
+      } catch (err: any) {
+        setCompareBaseline(null);
+        setCompareError(err?.message || 'Unable to load comparison scan findings.');
+      } finally {
+        setLoadingCompare(false);
+      }
+    },
+    [token, authFetch],
+  );
 
   const handleStartScan = async () => {
     if (!token || scanning) return;
@@ -187,6 +267,9 @@ export default function App() {
 
       let currentJob: ScanJobSummary = startData.job;
       setScanJob(currentJob);
+      if (Array.isArray(startData.findings)) {
+        setFindings(startData.findings);
+      }
 
       while (currentJob.status === 'running') {
         const chunkRes = await authFetch('/api/scan/chunk', {
@@ -199,6 +282,8 @@ export default function App() {
         setScanJob(currentJob);
         setFindings(Array.isArray(chunkData.findings) ? chunkData.findings : []);
       }
+
+      await handleRefreshAnalytics();
     } catch (err: any) {
       setErrorBanner(err?.message || 'Scan interrupted.');
     } finally {
@@ -271,6 +356,28 @@ export default function App() {
     }
   };
 
+  const handleSaveExclusionPatterns = async (
+    patternsInput: string | string[],
+  ): Promise<{ ok: boolean; patterns?: string[]; error?: string }> => {
+    try {
+      const res = await authFetch('/api/settings/exclusions', {
+        method: 'POST',
+        body: JSON.stringify({ patterns: patternsInput }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        return { ok: false, error: data.error || 'Unable to save exclusion patterns.' };
+      }
+      if (Array.isArray(data.patterns)) {
+        setExclusionPatterns(data.patterns);
+        return { ok: true, patterns: data.patterns };
+      }
+      return { ok: true };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || 'Request failed.' };
+    }
+  };
+
   const handleLogout = async () => {
     try {
       if (token) {
@@ -312,6 +419,7 @@ export default function App() {
         onSelectSection={setActiveSection}
         capabilities={capabilities}
         findingsCount={findings.length}
+        analyticsCount={scanAnalytics.length}
         onLogout={handleLogout}
       />
 
@@ -338,6 +446,8 @@ export default function App() {
               capabilities={capabilities}
               systemHealth={systemHealth}
               refreshingHealth={refreshingHealth}
+              autoRefreshHealth={autoRefreshHealth}
+              onToggleAutoRefreshHealth={setAutoRefreshHealth}
               onRefreshHealth={handleRefreshHealth}
               profile={profile}
               onChangeProfile={handleProfileChange}
@@ -347,6 +457,8 @@ export default function App() {
               onToggleClamAv={setUseClamAv}
               notificationConfig={notificationConfig}
               onSaveNotificationConfig={handleSaveNotificationConfig}
+              exclusionPatterns={exclusionPatterns}
+              onSaveExclusionPatterns={handleSaveExclusionPatterns}
               scanJob={scanJob}
               scanning={scanning}
               findings={findings}
@@ -361,6 +473,11 @@ export default function App() {
             <FindingsView
               findings={findings}
               scanJob={scanJob}
+              recentScans={recentScans}
+              compareBaseline={compareBaseline}
+              loadingCompare={loadingCompare}
+              compareError={compareError}
+              onCompareScan={handleCompareScan}
               onExport={handleExport}
               onStartScan={handleStartScan}
               scanning={scanning}
@@ -373,6 +490,16 @@ export default function App() {
               files={baselineFiles}
               onCreateBaseline={handleCreateBaseline}
               onSimulateTamper={handleSimulateTamper}
+            />
+          )}
+
+          {activeSection === 'analytics' && (
+            <ScanAnalyticsView
+              points={scanAnalytics}
+              loading={loadingAnalytics}
+              scanning={scanning}
+              onRefresh={handleRefreshAnalytics}
+              onStartScan={handleStartScan}
             />
           )}
 

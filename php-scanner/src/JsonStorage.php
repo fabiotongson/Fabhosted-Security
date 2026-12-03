@@ -55,13 +55,20 @@ final class JsonStorage implements StorageInterface
 
     public function getLatestScanJob(): ?array
     {
+        $recent = $this->getRecentScanJobs(1);
+        return $recent[0] ?? null;
+    }
+
+    public function getRecentScanJobs(int $limit = 10): array
+    {
         $jobs = $this->readJson('scan_jobs.json');
         if ($jobs === []) {
-            return null;
+            return [];
         }
-        $list = array_values($jobs);
+        $safeLimit = max(1, min(50, $limit));
+        $list = array_values(array_filter($jobs, static fn($item): bool => is_array($item)));
         usort($list, static fn(array $a, array $b): int => strcmp((string) ($b['started_at'] ?? ''), (string) ($a['started_at'] ?? '')));
-        return $list[0] ?? null;
+        return array_slice($list, 0, $safeLimit);
     }
 
     public function appendFindings(string $scanId, array $findings): void

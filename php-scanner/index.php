@@ -174,17 +174,81 @@ if ($action !== '') {
                     'findings' => $findings,
                 ]);
 
+            case 'scans':
+                $limit = isset($_GET['limit']) ? max(1, min(50, (int) $_GET['limit'])) : 25;
+                $jobs = $storage->getRecentScanJobs($limit);
+                $items = [];
+                foreach ($jobs as $jobRow) {
+                    $sid = (string) ($jobRow['scan_id'] ?? '');
+                    if ($sid === '') {
+                        continue;
+                    }
+                    $jobFindings = $storage->getFindings($sid);
+                    $criticalCount = 0;
+                    foreach ($jobFindings as $fRow) {
+                        if (strtolower((string) ($fRow['severity'] ?? '')) === 'critical') {
+                            $criticalCount++;
+                        }
+                    }
+                    $items[] = [
+                        'scan_id' => $sid,
+                        'status' => (string) ($jobRow['status'] ?? 'completed'),
+                        'started_at' => (string) ($jobRow['started_at'] ?? ''),
+                        'finished_at' => $jobRow['finished_at'] ?? null,
+                        'processed_files' => (int) ($jobRow['processed_files'] ?? 0),
+                        'total_files' => (int) ($jobRow['total_files'] ?? 0),
+                        'total_threats' => count($jobFindings),
+                        'critical_count' => $criticalCount,
+                    ];
+                }
+                jsonResponse(['scans' => $items]);
+
             case 'findings':
                 $scanId = (string) ($_GET['scan_id'] ?? '');
-                if ($scanId === '') {
-                    $latest = $storage->getLatestScanJob();
-                    $scanId = $latest['scan_id'] ?? '';
+                $job = $scanId !== '' ? $storage->getScanJob($scanId) : $storage->getLatestScanJob();
+                if ($scanId !== '' && $job === null) {
+                    jsonResponse(['error' => 'Scan job not found.'], 404);
                 }
-                $findings = $scanId !== '' ? $storage->getFindings($scanId) : [];
+                $resolvedId = $job !== null ? (string) ($job['scan_id'] ?? '') : '';
+                $findings = $resolvedId !== '' ? $storage->getFindings($resolvedId) : [];
                 jsonResponse([
-                    'scan_id' => $scanId,
+                    'scan_id' => $resolvedId,
+                    'job' => $job,
                     'findings' => $findings,
                 ]);
+
+            case 'analytics':
+                $recentJobs = array_reverse($storage->getRecentScanJobs(10));
+                $series = [];
+                foreach ($recentJobs as $jobRow) {
+                    $sid = (string) ($jobRow['scan_id'] ?? '');
+                    if ($sid === '') {
+                        continue;
+                    }
+                    $jobFindings = $storage->getFindings($sid);
+                    $critical = 0;
+                    $high = 0;
+                    $medium = 0;
+                    $info = 0;
+                    foreach ($jobFindings as $fRow) {
+                        $sev = strtolower((string) ($fRow['severity'] ?? 'info'));
+                        if ($sev === 'critical') $critical++;
+                        elseif ($sev === 'high') $high++;
+                        elseif ($sev === 'medium') $medium++;
+                        else $info++;
+                    }
+                    $series[] = [
+                        'scan_id' => $sid,
+                        'started_at' => (string) ($jobRow['started_at'] ?? ''),
+                        'status' => (string) ($jobRow['status'] ?? 'completed'),
+                        'total_threats' => count($jobFindings),
+                        'critical_count' => $critical,
+                        'high_count' => $high,
+                        'medium_count' => $medium,
+                        'info_count' => $info,
+                    ];
+                }
+                jsonResponse(['series' => $series]);
 
             case 'baseline_create':
                 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
@@ -406,6 +470,8 @@ function formatBytes(?int $bytes): string
           <div>
             <h2>Chunked AJAX Scanner Engine</h2>
             <p class="muted">Excluded self directory: <span class="mono"><?= h((string) __DIR__) ?></span></p>
+            <?php $activeExclusions = array_values(array_unique(array_merge((array) ($config['excluded_globs'] ?? []), (array) ($config['excluded_dirs'] ?? [])))); ?>
+            <p class="muted small">Exclusion patterns (config.php): <span class="mono"><?= h($activeExclusions !== [] ? implode(', ', $activeExclusions) : 'None') ?></span></p>
           </div>
           <div class="actions-row">
             <button id="btn-baseline" type="button" class="btn btn-secondary">Update SHA-256 Baseline</button>

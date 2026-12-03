@@ -32,21 +32,28 @@ final class Mailer
     }
 
     /**
-     * Dispatches an email alert when one or more Critical findings occur during a scan.
+     * Dispatches an email notification when Critical findings occur or when configured for every completed scan.
      *
      * @param array<string, mixed> $job
-     * @param array<int, array<string, mixed>> $criticalFindings
+     * @param array<int, array<string, mixed>> $findings
      * @param array<string, mixed> $capabilities
      * @return array<string, mixed>
      */
-    public function sendCriticalAlert(array $job, array $criticalFindings, array $capabilities): array
+    public function sendCriticalAlert(array $job, array $findings, array $capabilities): array
     {
+        $criticalFindings = array_values(array_filter(
+            $findings,
+            static fn(array $f): bool => strtolower((string) ($f['severity'] ?? '')) === 'critical'
+        ));
         $criticalCount = count($criticalFindings);
+        $notifyOn = strtolower((string) ($this->config['email_notify_on'] ?? 'completed')) === 'critical'
+            ? 'critical'
+            : 'completed';
         $recipient = $this->getRecipient();
         $enabled = $this->isEnabled();
         $driver = strtolower((string) ($this->config['mail_driver'] ?? 'mail'));
 
-        if ($criticalCount === 0) {
+        if ($notifyOn === 'critical' && $criticalCount === 0) {
             return [
                 'enabled' => $enabled,
                 'triggered' => false,
@@ -93,14 +100,31 @@ final class Mailer
 
         $scanId = $this->sanitizeHeader((string) ($job['scan_id'] ?? 'unknown'));
         $host = $this->sanitizeHeader((string) ($_SERVER['HTTP_HOST'] ?? gethostname() ?: 'localhost'));
-        $subject = $this->sanitizeHeader(sprintf(
-            '[Fabhosted Security CRITICAL] %d Critical Alert(s) on %s (%s)',
-            $criticalCount,
-            $host,
-            $scanId
-        ));
+        $isCompletedSummary = $notifyOn === 'completed' && $criticalCount === 0;
 
-        $body = $this->buildReportBody($job, $criticalFindings, $capabilities, $host);
+        $subject = $isCompletedSummary
+            ? $this->sanitizeHeader(sprintf(
+                '[Fabhosted Security] Scan Completed (%d finding(s)) on %s (%s)',
+                count($findings),
+                $host,
+                $scanId
+            ))
+            : $this->sanitizeHeader(sprintf(
+                '[Fabhosted Security CRITICAL] %d Critical Alert(s) on %s (%s)',
+                $criticalCount,
+                $host,
+                $scanId
+            ));
+
+        $reportFindings = $isCompletedSummary ? $findings : $criticalFindings;
+        $body = $this->buildReportBody(
+            $job,
+            $reportFindings,
+            $capabilities,
+            $host,
+            $isCompletedSummary ? 'COMPLETED SCAN SUMMARY REPORT' : 'CRITICAL MALWARE & VIRUS ALERT REPORT',
+            $criticalCount
+        );
 
         try {
             $dispatched = $driver === 'smtp'
@@ -115,7 +139,7 @@ final class Mailer
                 'recipient' => $recipient,
                 'critical_count' => $criticalCount,
                 'message' => $dispatched
-                    ? sprintf('Critical alert report sent to %s via %s.', $recipient, $driver)
+                    ? sprintf('%s sent to %s via %s.', $isCompletedSummary ? 'Scan completion report' : 'Critical alert report', $recipient, $driver)
                     : sprintf('Mail transport (%s) returned false.', $driver),
                 'sent_at' => $dispatched ? gmdate('c') : null,
             ];
@@ -135,32 +159,41 @@ final class Mailer
 
     /**
      * @param array<string, mixed> $job
-     * @param array<int, array<string, mixed>> $criticalFindings
+     * @param array<int, array<string, mixed>> $findings
      * @param array<string, mixed> $capabilities
      */
     private function buildReportBody(
         array $job,
-        array $criticalFindings,
+        array $findings,
         array $capabilities,
-        string $host
+        string $host,
+        string $modeLabel = 'CRITICAL MALWARE & VIRUS ALERT REPORT',
+        ?int $criticalCount = null
     ): string {
+        $critCount = $criticalCount ?? count($findings);
         $lines = [
-            'FABHOSTED SECURITY - CRITICAL MALWARE & VIRUS ALERT REPORT',
+            'FABHOSTED SECURITY - ' . $modeLabel,
             str_repeat('=', 56),
             'Host:           ' . $host,
             'Scan ID:        ' . (string) ($job['scan_id'] ?? ''),
             'Target Root:    ' . (string) ($job['scan_root'] ?? ''),
             'Active Mode:    ' . (string) ($capabilities['active_mode'] ?? 'unknown'),
             'Storage Driver: ' . (string) ($capabilities['storage_driver'] ?? 'unknown'),
-            'Critical Hits:  ' . count($criticalFindings),
+            'Total Findings: ' . count($findings),
+            'Critical Hits:  ' . $critCount,
             'Timestamp UTC:  ' . gmdate('c'),
             '',
-            'CRITICAL FINDINGS SUMMARY',
+            count($findings) > 0 ? 'FINDINGS SUMMARY' : 'SCAN STATUS',
             str_repeat('-', 56),
         ];
 
+        if ($findings === []) {
+            $lines[] = 'No threats, malware signatures, unsafe permissions, or integrity drift were detected.';
+            return implode("\r\n", $lines);
+        }
+
         $limit = 50;
-        foreach (array_slice($criticalFindings, 0, $limit) as $idx => $finding) {
+        foreach (array_slice($findings, 0, $limit) as $idx => $finding) {
             $loc = (string) ($finding['file_path'] ?? '');
             if (!empty($finding['line_number'])) {
                 $loc .= ':' . $finding['line_number'];
@@ -169,7 +202,7 @@ final class Mailer
                 '%d. [%s] %s (%s)',
                 $idx + 1,
                 (string) ($finding['rule_id'] ?? 'RULE'),
-                (string) ($finding['title'] ?? 'Critical Alert'),
+                (string) ($finding['title'] ?? 'Alert'),
                 (string) ($finding['category'] ?? 'scan')
             );
             $lines[] = '   Path:   ' . $loc;
@@ -180,8 +213,8 @@ final class Mailer
             $lines[] = '';
         }
 
-        if (count($criticalFindings) > $limit) {
-            $lines[] = sprintf('... and %d additional critical findings. Export JSON/CSV from the dashboard for the full report.', count($criticalFindings) - $limit);
+        if (count($findings) > $limit) {
+            $lines[] = sprintf('... and %d additional findings. Export JSON/CSV from the dashboard for the full report.', count($findings) - $limit);
         }
 
         return implode("\r\n", $lines);
