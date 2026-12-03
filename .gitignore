@@ -1,0 +1,15 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+.scanner-data/
+.playwright-cli/
+.aistudio/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+php-scanner/storage/*.json

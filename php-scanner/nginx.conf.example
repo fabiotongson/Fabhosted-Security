@@ -1,0 +1,12 @@
+# Fabhosted Security - Malware and Virus Scanner — Nginx Hardening Snippet
+# Place inside your server {} block if running Nginx instead of Apache/LiteSpeed.
+
+location ~* ^/fabhosted-security/(config\.php|scanner\.php|src/|storage/|README\.md) {
+    deny all;
+    return 403;
+}
+
+location ~* ^/fabhosted-security/storage/.*\.(sqlite|sqlite-wal|sqlite-shm|json)$ {
+    deny all;
+    return 403;
+}

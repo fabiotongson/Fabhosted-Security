@@ -1,0 +1,4 @@
+<?php
+// Backup copy of wp-config.php left in web root (scanner test fixture)
+define('DB_NAME', 'sample_wp');
+define('DB_USER', 'sample_wp_user');

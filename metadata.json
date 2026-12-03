@@ -1,0 +1,6 @@
+{
+  "name": "AegisScan PHP — Internal Security Scanner",
+  "description": "Universal self-hosted PHP 8.2+ website security scanner with SQLite/JSON fallback, chunked AJAX scanning, SHA-256 integrity monitoring, malware heuristics, and VPS ClamAV hooks.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
