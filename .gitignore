@@ -5,7 +5,7 @@ coverage/
 .DS_Store
 *.log
 .env*
-!.env.example
+.env.example
 .scanner-data/
 .playwright-cli/
 .aistudio/

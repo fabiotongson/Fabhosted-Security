@@ -1,0 +1,162 @@
+.fhsec-wrap {
+  max-width: 1200px;
+}
+
+.fhsec-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.fhsec-header-actions,
+.fhsec-inline-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.fhsec-card {
+  background: #ffffff;
+  border: 1px solid #dcdcde;
+  border-radius: 6px;
+  padding: 16px 20px;
+  margin-bottom: 16px;
+}
+
+.fhsec-card-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.fhsec-card-header h2 {
+  margin: 0;
+}
+
+.fhsec-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px solid #f0f0f1;
+  border-bottom: 1px solid #f0f0f1;
+}
+
+.fhsec-metric-label {
+  font-size: 12px;
+  color: #646970;
+}
+
+.fhsec-metric-value {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 14px;
+  font-weight: 600;
+  color: #1d2327;
+}
+
+.fhsec-progress-box {
+  margin-top: 12px;
+}
+
+.fhsec-progress-meta {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  margin-bottom: 6px;
+}
+
+.fhsec-progress-track {
+  height: 10px;
+  background: #f0f0f1;
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.fhsec-progress-fill {
+  height: 100%;
+  background: #1d2327;
+  transition: width 180ms ease;
+}
+
+.fhsec-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.fhsec-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid transparent;
+}
+
+.fhsec-sev-critical {
+  background: #fef2f2;
+  color: #991b1b;
+  border-color: #fecaca;
+}
+
+.fhsec-sev-high {
+  background: #fff7ed;
+  color: #9a3412;
+  border-color: #fed7aa;
+}
+
+.fhsec-sev-medium {
+  background: #fffbeb;
+  color: #92400e;
+  border-color: #fde68a;
+}
+
+.fhsec-sev-info {
+  background: #f0f9ff;
+  color: #075985;
+  border-color: #bae6fd;
+}
+
+.fhsec-diff-new {
+  background: #fff1f2;
+  color: #9f1239;
+  border-color: #fecdd3;
+}
+
+.fhsec-diff-resolved {
+  background: #ecfdf5;
+  color: #065f46;
+  border-color: #a7f3d0;
+}
+
+.fhsec-diff-unchanged {
+  background: #f6f7f7;
+  color: #50575e;
+  border-color: #dcdcde;
+}
+
+.fhsec-diff-summary {
+  margin-bottom: 10px;
+  font-size: 12px;
+  color: #50575e;
+}
+
+.fhsec-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 14px;
+}
+
+.fhsec-full-row {
+  grid-column: 1 / -1;
+}
+
+.fhsec-status-msg {
+  font-size: 12px;
+  color: #1d2327;
+}

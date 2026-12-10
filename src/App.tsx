@@ -66,6 +66,7 @@ export default function App() {
   const [excludedSelfDir, setExcludedSelfDir] = useState<string>('php-scanner');
   const [defaultScanRoot, setDefaultScanRoot] = useState<string>('sample-site');
   const [phpFiles, setPhpFiles] = useState<PhpSourceFile[]>([]);
+  const [wpPluginFiles, setWpPluginFiles] = useState<PhpSourceFile[]>([]);
   const [notificationConfig, setNotificationConfig] = useState<AlertNotificationConfig>({
     enabled: false,
     recipient: 'security@example.com',
@@ -142,6 +143,7 @@ export default function App() {
 
         const phpData = await phpRes.json();
         setPhpFiles(Array.isArray(phpData.files) ? phpData.files : []);
+        setWpPluginFiles(Array.isArray(phpData.wp_plugin_files) ? phpData.wp_plugin_files : []);
       } catch (err: any) {
         setErrorBanner(err?.message || 'Failed to load scanner workspace.');
       }
@@ -337,6 +339,20 @@ export default function App() {
     URL.revokeObjectURL(url);
   };
 
+  const handleDownloadWpPlugin = async () => {
+    const res = await authFetch('/api/wp-plugin/download');
+    if (!res.ok) return;
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'fabhosted-security-wp-plugin.zip';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  };
+
   const handleSaveNotificationConfig = async (
     nextConfig: AlertNotificationConfig,
   ): Promise<{ ok: boolean; error?: string }> => {
@@ -514,7 +530,9 @@ export default function App() {
           {activeSection === 'php-source' && (
             <PhpSourceView
               files={phpFiles}
+              wpPluginFiles={wpPluginFiles}
               onDownloadBundle={handleDownloadBundle}
+              onDownloadWpPlugin={handleDownloadWpPlugin}
             />
           )}
         </main>

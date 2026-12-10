@@ -13,6 +13,7 @@ import { isValidEmail, sanitizeEmailHeader } from './src/scanner/mailer';
 import { ScannerStorage } from './src/scanner/storage';
 import { collectSystemHealth } from './src/scanner/systemHealth';
 import { buildPhpTarGzBundle } from './src/scanner/tarBundle';
+import { buildPluginZipBundle } from './src/scanner/zipBundle';
 import type { EnvironmentProfile, PhpSourceFile, ScanHistoryItem } from './src/scanner/types';
 
 dotenv.config();
@@ -21,6 +22,7 @@ const PORT = 3000;
 const WORKSPACE_ROOT = path.resolve(process.cwd());
 const PHP_SCANNER_DIR = path.join(WORKSPACE_ROOT, 'php-scanner');
 const SOURCE_SAMPLE_SITE_DIR = path.join(WORKSPACE_ROOT, 'sample-site');
+const WP_PLUGIN_SAMPLE_DIR = path.join(SOURCE_SAMPLE_SITE_DIR, 'wp-content', 'plugins', 'fabhosted-security');
 const SAMPLE_SITE_DIR = path.join(os.tmpdir(), 'fabhosted-security-sample-site');
 const DATA_DIR = path.join(WORKSPACE_ROOT, '.scanner-data');
 
@@ -104,7 +106,7 @@ function verifyEnvPasscode(password: string, envPasscode: string): boolean {
   return crypto.timingSafeEqual(a, b);
 }
 
-function readPhpSourceTree(rootDir: string): PhpSourceFile[] {
+function readPhpSourceTree(rootDir: string, prefix = 'php-scanner'): PhpSourceFile[] {
   const files: PhpSourceFile[] = [];
   const walk = (dir: string) => {
     const entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
@@ -113,7 +115,7 @@ function readPhpSourceTree(rootDir: string): PhpSourceFile[] {
       if (entry.isDirectory()) {
         walk(abs);
       } else if (entry.isFile()) {
-        const rel = 'php-scanner/' + path.relative(rootDir, abs).replace(/\\/g, '/');
+        const rel = `${prefix}/${path.relative(rootDir, abs).replace(/\\/g, '/')}`;
         const content = fs.readFileSync(abs, 'utf8');
         files.push({
           path: rel,
@@ -508,8 +510,9 @@ async function main() {
   });
 
   app.get('/api/php-source', requireAuth, (_req, res) => {
-    const files = readPhpSourceTree(PHP_SCANNER_DIR);
-    res.json({ files });
+    const files = readPhpSourceTree(PHP_SCANNER_DIR, 'php-scanner');
+    const wp_plugin_files = readPhpSourceTree(WP_PLUGIN_SAMPLE_DIR, 'fabhosted-security');
+    res.json({ files, wp_plugin_files });
   });
 
   app.get('/api/php-bundle/download', requireAuth, (_req, res) => {
@@ -517,6 +520,13 @@ async function main() {
     res.setHeader('Content-Type', 'application/gzip');
     res.setHeader('Content-Disposition', 'attachment; filename="fabhosted-security-php.tar.gz"');
     res.send(tarGz);
+  });
+
+  app.get('/api/wp-plugin/download', requireAuth, (_req, res) => {
+    const zipBuf = buildPluginZipBundle(WP_PLUGIN_SAMPLE_DIR, 'fabhosted-security');
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', 'attachment; filename="fabhosted-security-wp-plugin.zip"');
+    res.send(zipBuf);
   });
 
   if (process.env.NODE_ENV === 'production') {

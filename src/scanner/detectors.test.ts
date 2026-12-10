@@ -58,6 +58,8 @@ import {
   HEALTH_AUTO_REFRESH_INTERVAL_MS,
   shouldPollHealthStatus,
 } from './healthPolling';
+import { buildPluginZipBundle, computeCrc32 } from './zipBundle';
+import zlib from 'node:zlib';
 import type { ScanFinding } from './types';
 
 test('malware signature detector flags eval(base64_decode), hex payloads, and JS packer', () => {
@@ -873,6 +875,130 @@ test('healthPolling enforces 30s interval and pauses when overview or tab become
   assert.equal(poller.isRunning(), false);
   assert.equal(clearedCount, 1);
 });
+
+test('buildPluginZipBundle packages installable WordPress plugin ZIP with valid headers and deflated entries', () => {
+  const pluginDir = path.resolve(process.cwd(), 'sample-site', 'wp-content', 'plugins', 'fabhosted-security');
+  assert.equal(fs.existsSync(pluginDir), true);
+
+  const zipBuf = buildPluginZipBundle(pluginDir, 'fabhosted-security');
+  assert.equal(zipBuf.readUInt32LE(0), 0x04034b50);
+
+  // Locate EOCD record at tail
+  const eocdOffset = zipBuf.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+  assert.ok(eocdOffset > 0);
+  const totalEntries = zipBuf.readUInt16LE(eocdOffset + 10);
+  const centralOffset = zipBuf.readUInt32LE(eocdOffset + 16);
+
+  const parsedPaths: string[] = [];
+  const extractedText = new Map<string, string>();
+  let cursor = centralOffset;
+
+  for (let i = 0; i < totalEntries; i++) {
+    assert.equal(zipBuf.readUInt32LE(cursor), 0x02014b50);
+    const method = zipBuf.readUInt16LE(cursor + 10);
+    const crc = zipBuf.readUInt32LE(cursor + 16);
+    const compressedSize = zipBuf.readUInt32LE(cursor + 20);
+    const uncompressedSize = zipBuf.readUInt32LE(cursor + 24);
+    const nameLen = zipBuf.readUInt16LE(cursor + 28);
+    const extraLen = zipBuf.readUInt16LE(cursor + 30);
+    const commentLen = zipBuf.readUInt16LE(cursor + 32);
+    const localOffset = zipBuf.readUInt32LE(cursor + 42);
+
+    const entryName = zipBuf.subarray(cursor + 46, cursor + 46 + nameLen).toString('utf8');
+    parsedPaths.push(entryName);
+
+    // Verify corresponding local header and decompress payload
+    assert.equal(zipBuf.readUInt32LE(localOffset), 0x04034b50);
+    const localNameLen = zipBuf.readUInt16LE(localOffset + 26);
+    const localExtraLen = zipBuf.readUInt16LE(localOffset + 28);
+    const dataStart = localOffset + 30 + localNameLen + localExtraLen;
+    const rawCompressed = zipBuf.subarray(dataStart, dataStart + compressedSize);
+    const data = method === 8 ? zlib.inflateRawSync(rawCompressed) : rawCompressed;
+    assert.equal(data.length, uncompressedSize);
+    if (!entryName.endsWith('/')) {
+      assert.equal(computeCrc32(data), crc);
+      extractedText.set(entryName, data.toString('utf8'));
+    }
+
+    cursor += 46 + nameLen + extraLen + commentLen;
+  }
+
+  assert.equal(parsedPaths.includes('fabhosted-security/'), true);
+  assert.equal(parsedPaths.includes('fabhosted-security/includes/'), true);
+  assert.equal(parsedPaths.includes('fabhosted-security/assets/'), true);
+  assert.equal(parsedPaths.includes('fabhosted-security/fabhosted-security.php'), true);
+  assert.equal(parsedPaths.includes('fabhosted-security/includes/class-capability-detector.php'), true);
+  assert.equal(parsedPaths.includes('fabhosted-security/includes/class-detectors.php'), true);
+  assert.equal(parsedPaths.includes('fabhosted-security/includes/class-scanner-engine.php'), true);
+  assert.equal(parsedPaths.includes('fabhosted-security/includes/class-admin-page.php'), true);
+  assert.equal(parsedPaths.includes('fabhosted-security/assets/admin.css'), true);
+  assert.equal(parsedPaths.includes('fabhosted-security/assets/admin.js'), true);
+  assert.equal(parsedPaths.includes('fabhosted-security/readme.txt'), true);
+  assert.equal(parsedPaths.includes('fabhosted-security/uninstall.php'), true);
+
+  const bootstrap = extractedText.get('fabhosted-security/fabhosted-security.php') || '';
+  assert.match(bootstrap, /Plugin Name:\s+Fabhosted Security - Malware and Virus Scanner/);
+  assert.match(bootstrap, /Requires PHP:\s+8\.2/);
+});
+
+test('WordPress plugin sample files produce zero false-positive findings when scanned', async () => {
+  const sampleRoot = path.resolve(process.cwd(), 'sample-site');
+  const pluginDir = path.join(sampleRoot, 'wp-content', 'plugins', 'fabhosted-security');
+  const collectedFiles: string[] = [];
+
+  const walk = (dir: string) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const abs = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(abs);
+      } else if (entry.isFile()) {
+        collectedFiles.push(abs);
+      }
+    }
+  };
+  walk(pluginDir);
+  assert.equal(collectedFiles.length, 9);
+
+  for (const absFile of collectedFiles) {
+    const rel = path.relative(sampleRoot, absFile).replace(/\\/g, '/');
+    const content = fs.readFileSync(absFile, 'utf8');
+    const stat = fs.statSync(absFile);
+    assert.deepEqual(inspectMalwareContent('s_wp', rel, content), [], `Unexpected malware match in ${rel}`);
+    assert.deepEqual(inspectExposedFile('s_wp', rel), [], `Unexpected exposed file match in ${rel}`);
+    assert.deepEqual(inspectPermissionsMode('s_wp', rel, stat.mode), [], `Unexpected permission match in ${rel}`);
+  }
+
+  // Run full ScannerEngine against a temporary copy of sample-site
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'fhsec-wp-sample-'));
+  const dataDir = path.join(tempRoot, '.data');
+  const siteCopy = path.join(tempRoot, 'sample-site');
+  const selfDir = path.resolve(process.cwd(), 'php-scanner');
+
+  try {
+    fs.cpSync(sampleRoot, siteCopy, { recursive: true });
+    const storage = await ScannerStorage.create(dataDir);
+    const engine = new ScannerEngine(selfDir, siteCopy, storage);
+
+    let job = engine.startScan({ batchSize: 150, profile: 'live' });
+    let lastFindings: ScanFinding[] = [];
+    while (job.status === 'running') {
+      const record = engine.processNextChunk(job.scan_id, 'live');
+      job = record.job;
+      lastFindings = record.findings;
+    }
+
+    assert.equal(job.status, 'completed');
+    assert.equal(lastFindings.some((f) => f.rule_id === 'MAL-EVAL-DECODE'), true);
+    assert.equal(lastFindings.some((f) => f.rule_id === 'EXP-WP-BACKUP'), true);
+    assert.equal(
+      lastFindings.some((f) => f.file_path.includes('wp-content/plugins/fabhosted-security')),
+      false,
+    );
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
 
 
 
