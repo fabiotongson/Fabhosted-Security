@@ -1,7 +1,7 @@
 <?php
 /**
  * Plugin Name:       Fabhosted Security - Malware and Virus Scanner
- * Plugin URI:        https://fabhosted.example/security
+ * Plugin URI:        https://fabhosted.com/security
  * Description:       Self-hosted WordPress malware, backdoor, unsafe file permission, exposed secret, and SHA-256 integrity scanner with chunked AJAX batches, WP-Cron automation, and remediation diffing.
  * Version:           1.0.0
  * Requires at least: 6.0

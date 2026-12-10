@@ -938,6 +938,7 @@ test('buildPluginZipBundle packages installable WordPress plugin ZIP with valid 
 
   const bootstrap = extractedText.get('fabhosted-security/fabhosted-security.php') || '';
   assert.match(bootstrap, /Plugin Name:\s+Fabhosted Security - Malware and Virus Scanner/);
+  assert.match(bootstrap, /Plugin URI:\s+https:\/\/fabhosted\.com\/security/);
   assert.match(bootstrap, /Requires PHP:\s+8\.2/);
 });
 
